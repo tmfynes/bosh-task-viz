@@ -15,7 +15,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from flask import Flask, Response, jsonify, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 import om_ssh
 from parse_bosh import ChoreBuilder, DebugFilter
@@ -499,12 +499,30 @@ manager.start()
 
 @app.route("/")
 def index():
+    host = (request.host or "").split(":")[0]
+    if host.startswith("bosh-task-3d"):
+        return send_from_directory(STATIC_DIR, "3d.html")
     return send_from_directory(STATIC_DIR, "index.html")
+
+
+@app.route("/gantt")
+def gantt():
+    return send_from_directory(STATIC_DIR, "index.html")
+
+
+@app.route("/3d")
+def webgl3d():
+    return send_from_directory(STATIC_DIR, "3d.html")
 
 
 @app.route("/api/health")
 def api_health():
     return jsonify(manager.health())
+
+
+@app.route("/api/snapshot")
+def api_snapshot():
+    return jsonify(manager.stream_payload())
 
 
 @app.route("/api/tasks")

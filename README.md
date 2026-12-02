@@ -7,6 +7,18 @@ SSHes to Ops Manager using a bound user-provided service, runs `bosh` there
 D3 time-series of every processing BOSH task: how long each chore takes
 along the rollout, with noise stripped from `bosh task <id> --debug`.
 
+Two UIs share one Flask app and `/api/stream` snapshot:
+
+| View | Path | What it shows |
+|------|------|----------------|
+| **Gantt** | `/` or `/gantt` | D3 chore bars + debug drawer |
+| **WebGL 3D** | `/3d` | Three.js holodeck: VM towers, drain flames, start rings, director beams |
+
+Hosted on basement:
+
+- Gantt (live OM SSH): https://bosh-task-viz.homelab1.fynesy.com/
+- WebGL 3D: https://bosh-task-3d.homelab1.fynesy.com/ (`cf push -f manifest-3d.yml`)
+
 ## Run locally (demo mode, no Ops Manager needed)
 
 ```
@@ -18,7 +30,7 @@ This replays `fixtures/task-84098.events.jsonl` and
 something to show without a real SSH connection. `DEMO=1` is also implied
 automatically whenever `VCAP_SERVICES` is absent.
 
-Open http://localhost:8080.
+Open http://localhost:8080 (gantt) or http://localhost:8080/3d (WebGL).
 
 ## Run against a real Ops Manager
 

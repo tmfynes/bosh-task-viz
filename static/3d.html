@@ -1,0 +1,709 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bosh-task-viz · webgl</title>
+<style>
+  :root {
+    --phos: #3dff6a;
+    --phos-dim: #1a7a38;
+    --amber: #ffb000;
+    --red: #ff4d3a;
+    --cyan: #5cf2ff;
+    --text: #c8ffd4;
+    --muted: #4e8a5c;
+    --panel: rgba(0, 8, 4, 0.78);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--text);
+    font-family: "Share Tech Mono", "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; }
+  body::before {
+    content: ""; pointer-events: none; position: fixed; inset: 0; z-index: 8;
+    background:
+      repeating-linear-gradient(0deg, rgba(0,0,0,0.12) 0 1px, transparent 1px 3px),
+      radial-gradient(ellipse at center, transparent 46%, rgba(0,0,0,0.55) 100%);
+  }
+  header {
+    position: relative; z-index: 12;
+    display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap;
+    padding: 0.5rem 0.9rem 0.38rem;
+    border-bottom: 1px solid var(--phos-dim);
+    background: var(--panel);
+    letter-spacing: 0.08em;
+  }
+  header h1 { margin: 0; font-size: 0.9rem; font-weight: 400; color: var(--phos); text-shadow: 0 0 10px var(--phos); }
+  header a { color: var(--amber); font-size: 0.66rem; text-decoration: none; letter-spacing: 0.08em; }
+  header a:hover { color: var(--phos); }
+  .badge { font-size: 0.66rem; border: 1px solid var(--phos-dim); padding: 0.08rem 0.42rem; color: var(--phos); }
+  .badge.err { color: var(--red); border-color: var(--red); }
+  .badge.live { color: var(--amber); border-color: #7a5200; }
+  .badge.demo { color: var(--cyan); border-color: #247; }
+  #counts, #age { font-size: 0.68rem; color: var(--muted); }
+  #counts b { color: var(--phos); font-weight: 400; }
+  #stage { position: fixed; inset: 42px 0 0 0; z-index: 1; }
+  #hud {
+    position: fixed; left: 12px; bottom: 12px; z-index: 12; pointer-events: none;
+    font-size: 0.62rem; color: var(--muted); letter-spacing: 0.06em; line-height: 1.55;
+    background: var(--panel); border: 1px solid var(--phos-dim); padding: 0.45rem 0.6rem;
+    max-width: 300px;
+  }
+  #hud b { color: var(--phos); font-weight: 400; }
+  #hud .amber { color: var(--amber); }
+  #hud .cyan { color: var(--cyan); }
+  #ticker {
+    position: fixed; right: 0; top: 42px; bottom: 0; width: 288px; z-index: 11;
+    border-left: 1px solid var(--phos-dim); background: var(--panel);
+    display: flex; flex-direction: column;
+  }
+  #ticker h2 {
+    margin: 0; padding: 0.5rem 0.7rem; font-size: 0.64rem; font-weight: 400;
+    letter-spacing: 0.14em; color: var(--amber); border-bottom: 1px solid var(--phos-dim);
+  }
+  #move-log { flex: 1; overflow: auto; padding: 0.4rem 0.55rem; }
+  .move { font-size: 0.64rem; padding: 0.32rem 0; border-bottom: 1px solid rgba(61,255,106,0.12); }
+  .move .t { color: var(--muted); font-size: 0.56rem; }
+  .move .path { color: var(--amber); }
+  .empty-hint { color: var(--muted); font-size: 0.68rem; padding: 0.4rem; }
+  #fail {
+    display: none; position: fixed; inset: 0; z-index: 20; align-items: center; justify-content: center;
+    background: #000; color: var(--red); font-size: 0.9rem; text-align: center; padding: 2rem;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.1/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<header>
+  <h1>BOSH TASK · WEBGL</h1>
+  <a href="/gantt">gantt</a>
+  <a href="https://bosh-task-viz.homelab1.fynesy.com/">live 2d</a>
+  <span id="mode-badge" class="badge demo">demo</span>
+  <div id="counts"></div>
+  <span id="age">—</span>
+</header>
+<div id="stage"></div>
+<aside id="ticker">
+  <h2>CHORES</h2>
+  <div id="move-log"><div class="empty-hint">awaiting bosh events</div></div>
+</aside>
+<div id="hud">orbit drag · scroll zoom · click a VM<br>R reset camera · space pause spin</div>
+<div id="fail">WebGL unavailable. Use the <a href="/gantt" style="color:#ffb000">gantt</a>.</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const stage = document.getElementById('stage');
+const hud = document.getElementById('hud');
+const movesEl = document.getElementById('move-log');
+const countsEl = document.getElementById('counts');
+const modeBadge = document.getElementById('mode-badge');
+const ageEl = document.getElementById('age');
+const failEl = document.getElementById('fail');
+
+const PHOS = 0x3dff6a, AMBER = 0xffb000, CYAN = 0x5cf2ff, RED = 0xff4d3a;
+const MAX_VOX = 160;
+const RADIUS = 18;
+const DIRECTOR_ID = '__director__';
+
+let lastFetch = 0, lastSnap = null, primed = false;
+const seenBeams = {};
+const towers = new Map();
+const beams = [];
+let hoverId = null;
+let autoRotate = true;
+let intro = 1;
+
+function esc(s) {
+  return (s == null ? '' : String(s)).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function instanceKey(ch) {
+  const t = ch.task || '';
+  const m = t.match(/^([A-Za-z0-9._-]+)\/[0-9a-fA-F-]+\s+\((\d+)\)/);
+  if (m) return m[1] + '/' + m[2];
+  if (ch.family === 'create_vm' || ch.family === 'update_instance') {
+    return t.replace(/\s+\(canary\)\s*$/i, '').slice(0, 42) || ch.stage;
+  }
+  if (ch.family === 'compile') return 'compile';
+  if (ch.family === 'prepare') return 'director';
+  if (ch.tags && ch.tags[0]) return String(ch.tags[0]);
+  return null;
+}
+function voxelState(sub, chore) {
+  if (chore.state === 'error' || (sub && sub.family === 'error')) return 'CRASHED';
+  if (sub) {
+    if (sub.end == null) {
+      if (sub.family === 'drain_stop') return 'DRAINING';
+      if (sub.family === 'start' || sub.family === 'packages') return 'STARTING';
+      return 'STARTING';
+    }
+    return 'RUNNING';
+  }
+  if (chore.state === 'finished') return 'RUNNING';
+  if (chore.state === 'in_progress' || chore.state === 'started') return 'STARTING';
+  return 'RUNNING';
+}
+function stateColor(st) {
+  if (st === 'RUNNING') return new THREE.Color(PHOS);
+  if (st === 'STARTING') return new THREE.Color(CYAN);
+  if (st === 'DRAINING') return new THREE.Color(AMBER);
+  if (st === 'CRASHED') return new THREE.Color(RED);
+  return new THREE.Color(0x6b7280);
+}
+function cellPos(i, n) {
+  const ang = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(n, 1);
+  return new THREE.Vector3(Math.cos(ang) * RADIUS, 0, Math.sin(ang) * RADIUS);
+}
+function towersFromSnap(snap) {
+  const map = new Map();
+  function ensure(id, label) {
+    let t = map.get(id);
+    if (!t) {
+      t = {
+        id, bosh_instance: label || id, ip: '', az: '', present: true,
+        evacuating: false, n_running: 0, n_starting: 0, n_other: 0,
+        voxels: [], current: '', deployment: ''
+      };
+      map.set(id, t);
+    }
+    return t;
+  }
+  const choresByTask = snap.chores || {};
+  Object.keys(choresByTask).forEach(tid => {
+    (choresByTask[tid] || []).forEach(ch => {
+      const id = instanceKey(ch);
+      if (!id) return;
+      const t = ensure(id, id);
+      const draining = (ch.sub_chores || []).some(s => s.end == null && s.family === 'drain_stop');
+      const starting = (ch.sub_chores || []).some(s => s.end == null && (s.family === 'start' || s.family === 'packages'));
+      if (draining) t.evacuating = true;
+      if (ch.state === 'finished') t.n_running++;
+      else if (ch.state === 'in_progress' || ch.state === 'started') t.n_starting++;
+      else t.n_other++;
+      if (ch.state === 'in_progress' || ch.state === 'started') {
+        const open = (ch.sub_chores || []).filter(s => s.end == null);
+        t.current = (open[open.length - 1] || {}).name || ch.stage || '';
+      }
+      const subs = ch.sub_chores || [];
+      if (subs.length) {
+        subs.forEach(s => t.voxels.push({ state: voxelState(s, ch), name: s.name, family: s.family }));
+      } else {
+        t.voxels.push({ state: voxelState(null, ch), name: ch.task || ch.stage, family: ch.family });
+      }
+    });
+  });
+  if (map.size === 0) {
+    (snap.tasks || []).slice(0, 16).forEach(task => {
+      const id = 'task/' + task.id;
+      const st = task.state === 'error' ? 'CRASHED' : (task.state === 'processing' ? 'STARTING' : 'RUNNING');
+      const t = ensure(id, (task.deployment || 'task') + '/' + task.id);
+      t.evacuating = task.state === 'processing';
+      t.n_starting = task.state === 'processing' ? 1 : 0;
+      t.n_running = task.state === 'done' ? 1 : 0;
+      t.current = task.current_chore || task.description || '';
+      t.deployment = task.deployment || '';
+      t.voxels.push({ state: st, name: task.description || ('task ' + task.id) });
+    });
+  }
+  return [...map.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+function choreTicker(snap) {
+  const rows = [];
+  const choresByTask = snap.chores || {};
+  Object.keys(choresByTask).forEach(tid => {
+    (choresByTask[tid] || []).forEach(ch => {
+      const open = (ch.sub_chores || []).filter(s => s.end == null);
+      const last = open[open.length - 1] || (ch.sub_chores || [])[(ch.sub_chores || []).length - 1];
+      rows.push({
+        ts: ch.end || ch.start || 0,
+        live: ch.end == null,
+        task: tid,
+        stage: ch.stage,
+        name: ch.task,
+        sub: last ? last.name : '',
+        state: ch.state,
+        path: instanceKey(ch) || ''
+      });
+    });
+  });
+  rows.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  return rows.slice(0, 40);
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+if (!renderer.capabilities.isWebGL2 && !renderer.getContext()) {
+  failEl.style.display = 'flex';
+  throw new Error('no webgl');
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(stage.clientWidth, stage.clientHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x010302);
+scene.fog = new THREE.FogExp2(0x020805, 0.018);
+
+const camera = new THREE.PerspectiveCamera(48, stage.clientWidth / Math.max(stage.clientHeight, 1), 0.1, 240);
+camera.position.set(0, 52, 10);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.maxPolarAngle = Math.PI * 0.48;
+controls.minDistance = 10;
+controls.maxDistance = 90;
+controls.target.set(0, 4, 0);
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.55;
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(stage.clientWidth, stage.clientHeight), 0.92, 0.42, 0.18);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+scene.add(new THREE.AmbientLight(0x14331c, 0.55));
+scene.add(new THREE.HemisphereLight(0x3dff6a, 0x041008, 0.35));
+const keyLight = new THREE.PointLight(0x3dff6a, 28, 70, 2);
+keyLight.position.set(0, 22, 0);
+scene.add(keyLight);
+const fill = new THREE.PointLight(0x5cf2ff, 12, 50, 2);
+fill.position.set(-16, 10, 12);
+scene.add(fill);
+const warm = new THREE.PointLight(0xffb000, 8, 40, 2);
+warm.position.set(14, 8, -10);
+scene.add(warm);
+
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(48, 72),
+  new THREE.MeshStandardMaterial({ color: 0x031208, metalness: 0.7, roughness: 0.35, emissive: 0x021006, emissiveIntensity: 0.4 })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+const grid = new THREE.GridHelper(80, 80, 0x1a7a38, 0x072010);
+grid.position.y = 0.02;
+grid.material.transparent = true;
+grid.material.opacity = 0.45;
+scene.add(grid);
+
+const ringGeo = new THREE.RingGeometry(RADIUS - 0.15, RADIUS + 0.15, 96);
+const ringMat = new THREE.MeshBasicMaterial({ color: PHOS, transparent: true, opacity: 0.28, side: THREE.DoubleSide });
+const plaza = new THREE.Mesh(ringGeo, ringMat);
+plaza.rotation.x = -Math.PI / 2;
+plaza.position.y = 0.04;
+scene.add(plaza);
+
+const core = new THREE.Group();
+core.userData.id = DIRECTOR_ID;
+const ico = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(1.6, 1),
+  new THREE.MeshStandardMaterial({ color: 0x04180a, emissive: PHOS, emissiveIntensity: 1.6, metalness: 0.2, roughness: 0.25 })
+);
+const icoWire = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(1.72, 1),
+  new THREE.MeshBasicMaterial({ color: PHOS, wireframe: true, transparent: true, opacity: 0.55 })
+);
+const halo = new THREE.Mesh(
+  new THREE.TorusGeometry(3.2, 0.045, 8, 80),
+  new THREE.MeshBasicMaterial({ color: CYAN, transparent: true, opacity: 0.7 })
+);
+halo.rotation.x = Math.PI / 2;
+core.add(ico, icoWire, halo);
+core.position.y = 3.2;
+scene.add(core);
+
+const dustGeo = new THREE.BufferGeometry();
+const DUST = 700;
+const dustPos = new Float32Array(DUST * 3);
+for (let i = 0; i < DUST; i++) {
+  dustPos[i * 3] = (Math.random() - 0.5) * 70;
+  dustPos[i * 3 + 1] = Math.random() * 28;
+  dustPos[i * 3 + 2] = (Math.random() - 0.5) * 70;
+}
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({
+  color: PHOS, size: 0.055, transparent: true, opacity: 0.35, depthWrite: false
+}));
+scene.add(dust);
+
+function makeLabelTexture(title, sub, color) {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 160;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 512, 160);
+  g.fillStyle = 'rgba(0,12,6,0.55)';
+  g.fillRect(8, 8, 496, 144);
+  g.strokeStyle = color;
+  g.lineWidth = 3;
+  g.strokeRect(8, 8, 496, 144);
+  g.font = '700 42px monospace';
+  g.fillStyle = color;
+  g.fillText(title.slice(0, 22), 28, 70);
+  g.font = '28px monospace';
+  g.fillStyle = '#8fca9a';
+  g.fillText(sub.slice(0, 34), 28, 118);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createTower(cell, index, n) {
+  const g = new THREE.Group();
+  g.position.copy(cellPos(index, n));
+  const pad = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.35, 2.55, 0.18, 6),
+    new THREE.MeshStandardMaterial({ color: 0x062010, emissive: PHOS, emissiveIntensity: 0.25, metalness: 0.6, roughness: 0.4 })
+  );
+  pad.position.y = 0.1;
+  const shellMat = new THREE.MeshStandardMaterial({
+    color: 0x05180c, emissive: PHOS, emissiveIntensity: 0.55,
+    metalness: 0.35, roughness: 0.28, transparent: true, opacity: 0.72
+  });
+  const shell = new THREE.Mesh(new THREE.BoxGeometry(3.1, 4, 3.1), shellMat);
+  shell.position.y = 2.2;
+  const wire = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(3.18, 4.08, 3.18)),
+    new THREE.LineBasicMaterial({ color: PHOS, transparent: true, opacity: 0.85 })
+  );
+  wire.position.y = 2.2;
+  const voxGeo = new THREE.BoxGeometry(0.38, 0.32, 0.38);
+  const voxMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const voxels = new THREE.InstancedMesh(voxGeo, voxMat, MAX_VOX);
+  voxels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  voxels.count = 0;
+  const startRing = new THREE.Mesh(
+    new THREE.TorusGeometry(2.05, 0.07, 8, 48),
+    new THREE.MeshBasicMaterial({ color: CYAN, transparent: true, opacity: 0 })
+  );
+  startRing.rotation.x = Math.PI / 2;
+  startRing.position.y = 0.28;
+  const evacFlame = new THREE.Points(
+    (() => {
+      const geo = new THREE.BufferGeometry();
+      const nP = 48, arr = new Float32Array(nP * 3);
+      for (let i = 0; i < nP; i++) {
+        const a = Math.random() * Math.PI * 2, r = Math.random() * 1.4;
+        arr[i * 3] = Math.cos(a) * r;
+        arr[i * 3 + 1] = Math.random() * 5;
+        arr[i * 3 + 2] = Math.sin(a) * r;
+      }
+      geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+      return geo;
+    })(),
+    new THREE.PointsMaterial({ color: AMBER, size: 0.12, transparent: true, opacity: 0, depthWrite: false })
+  );
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: makeLabelTexture(cell.bosh_instance || cell.id, '', '#3dff6a'),
+    transparent: true, depthTest: false
+  }));
+  sprite.scale.set(9.6, 3.0, 1);
+  sprite.position.y = 6.2;
+  g.add(pad, shell, wire, voxels, startRing, evacFlame, sprite);
+  scene.add(g);
+  return {
+    id: cell.id, group: g, shell, shellMat, wire, voxels, startRing, evacFlame, sprite, pad,
+    dummy: new THREE.Object3D()
+  };
+}
+
+function layoutTowers(list) {
+  list.forEach((c, i) => {
+    const t = towers.get(c.id);
+    if (!t) return;
+    t.group.position.lerp(cellPos(i, list.length), 0.2);
+  });
+}
+
+function updateTower(t, cell) {
+  const nRun = cell.n_running || 0;
+  const nStart = cell.n_starting || 0;
+  const h = Math.max(2.4, 1.15 + Math.min(nRun + nStart + (cell.voxels || []).length, 80) * 0.085);
+  t.shell.scale.set(1, h / 4, 1);
+  t.shell.position.y = h / 2 + 0.15;
+  t.wire.scale.set(1, h / 4, 1);
+  t.wire.position.y = h / 2 + 0.15;
+  const draining = !!cell.evacuating;
+  if (draining) {
+    t.shellMat.emissive.setHex(AMBER);
+    t.shellMat.emissiveIntensity = 1.35 + Math.sin(performance.now() / 220) * 0.45;
+    t.wire.material.color.setHex(AMBER);
+    t.evacFlame.material.opacity = 0.85;
+    t.pad.material.emissive.setHex(AMBER);
+  } else if (nStart) {
+    t.shellMat.emissive.setHex(CYAN);
+    t.shellMat.emissiveIntensity = 0.95;
+    t.wire.material.color.setHex(CYAN);
+    t.evacFlame.material.opacity = 0;
+    t.pad.material.emissive.setHex(CYAN);
+  } else {
+    t.shellMat.emissive.setHex(PHOS);
+    t.shellMat.emissiveIntensity = 0.55;
+    t.wire.material.color.setHex(PHOS);
+    t.wire.material.opacity = 0.85;
+    t.evacFlame.material.opacity = 0;
+    t.pad.material.emissive.setHex(PHOS);
+  }
+  t.group.visible = true;
+  t.startRing.material.opacity = nStart ? 0.9 : 0;
+  t.startRing.scale.setScalar(1 + (nStart ? 0.08 : 0));
+  t.sprite.position.y = h + 1.35;
+  const title = cell.bosh_instance || cell.id;
+  const sub = (nRun ? nRun + ' done  ' : '') + (nStart ? nStart + ' live' : '') + (draining ? '  DRAIN' : '');
+  const col = draining ? '#ffb000' : (nStart ? '#5cf2ff' : '#3dff6a');
+  t.sprite.material.map.dispose();
+  t.sprite.material.map = makeLabelTexture(title, sub.trim() || (cell.current || ''), col);
+  t.sprite.material.needsUpdate = true;
+
+  const cols = 5;
+  const show = (cell.voxels || []).slice(0, MAX_VOX);
+  t.voxels.count = show.length;
+  show.forEach((l, i) => {
+    const colN = i % cols;
+    const row = Math.floor(i / cols);
+    const depth = Math.floor(row / 12);
+    const yRow = row % 12;
+    t.dummy.position.set((colN - 2) * 0.48, 0.55 + yRow * 0.42, (depth - 1) * 0.52);
+    t.dummy.scale.setScalar(l.state === 'RUNNING' ? 1 : 0.85);
+    t.dummy.updateMatrix();
+    t.voxels.setMatrixAt(i, t.dummy.matrix);
+    t.voxels.setColorAt(i, stateColor(l.state));
+  });
+  t.voxels.instanceMatrix.needsUpdate = true;
+  if (t.voxels.instanceColor) t.voxels.instanceColor.needsUpdate = true;
+}
+
+function spawnBeam(fromId, toId) {
+  let p0, p2;
+  if (fromId === DIRECTOR_ID) p0 = new THREE.Vector3(0, 4.2, 0);
+  else {
+    const a = towers.get(fromId);
+    if (!a) return;
+    p0 = a.group.position.clone().add(new THREE.Vector3(0, 4.2, 0));
+  }
+  const b = towers.get(toId);
+  if (!b) return;
+  p2 = b.group.position.clone().add(new THREE.Vector3(0, 4.2, 0));
+  const mid = p0.clone().add(p2).multiplyScalar(0.5);
+  mid.y += 7 + p0.distanceTo(p2) * 0.18;
+  const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+  const tube = new THREE.Mesh(
+    new THREE.TubeGeometry(curve, 48, 0.055, 8, false),
+    new THREE.MeshBasicMaterial({ color: AMBER, transparent: true, opacity: 0.95 })
+  );
+  const spark = new THREE.Mesh(
+    new THREE.SphereGeometry(0.18, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfff3c0, transparent: true })
+  );
+  scene.add(tube, spark);
+  beams.push({ tube, spark, curve, t: 0, born: performance.now(), mat: tube.material });
+}
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const pickables = [];
+function refreshPickables() {
+  pickables.length = 0;
+  towers.forEach(t => pickables.push(t.shell));
+}
+function onPointer(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
+  pointer.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
+}
+stage.addEventListener('pointermove', onPointer);
+stage.addEventListener('click', () => {
+  if (!hoverId) return;
+  const t = towers.get(hoverId);
+  if (!t) return;
+  controls.target.lerp(t.group.position.clone().add(new THREE.Vector3(0, 3, 0)), 1);
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'r' || e.key === 'R') {
+    camera.position.set(16, 14, 28);
+    controls.target.set(0, 4, 0);
+  }
+  if (e.code === 'Space') {
+    e.preventDefault();
+    autoRotate = !autoRotate;
+    controls.autoRotate = autoRotate;
+  }
+});
+
+function renderHud(cells) {
+  if (!hoverId || !cells) {
+    hud.innerHTML = 'orbit drag · scroll zoom · click a VM<br>R reset camera · space pause spin';
+    return;
+  }
+  const c = cells.find(x => x.id === hoverId);
+  if (!c) return;
+  hud.innerHTML =
+    '<b>' + esc(c.bosh_instance || c.id) + '</b><br>' +
+    esc(c.current || '') + '<br>' +
+    '<b>' + (c.n_running || 0) + '</b> finished' +
+    (c.n_starting ? ' · <span class="cyan">' + c.n_starting + ' live</span>' : '') +
+    (c.evacuating ? '<br><span class="amber">DRAINING</span>' : '');
+}
+
+function applySnapshot(snap) {
+  lastFetch = Date.now();
+  lastSnap = snap;
+  const demo = !!snap.demo;
+  const sshOk = !!(snap.ssh && snap.ssh.connected);
+  const err = snap.ssh && snap.ssh.error;
+  modeBadge.textContent = err ? 'ssh · error' : (demo ? 'demo' : (sshOk ? 'live' : 'ssh …'));
+  modeBadge.className = 'badge ' + (err ? 'err' : (demo ? 'demo' : 'live'));
+  const tasks = snap.tasks || [];
+  const nProc = tasks.filter(t => t.state === 'processing').length;
+  const nDone = tasks.filter(t => t.state === 'done').length;
+  const nErr = tasks.filter(t => t.state === 'error').length;
+  countsEl.innerHTML = 'PROC <b>' + nProc + '</b> · DONE <b>' + nDone + '</b> · ERR <b>' + nErr + '</b>';
+
+  const list = towersFromSnap(snap);
+  const seen = new Set();
+  list.forEach((c, i) => {
+    seen.add(c.id);
+    if (!towers.has(c.id)) towers.set(c.id, createTower(c, i, list.length));
+    updateTower(towers.get(c.id), c);
+  });
+  towers.forEach((t, id) => { if (!seen.has(id)) t.group.visible = false; });
+  layoutTowers(list);
+  refreshPickables();
+
+  const liveIds = list.filter(c => c.evacuating || c.n_starting).map(c => c.id);
+  if (!primed) {
+    liveIds.forEach((id, i) => {
+      seenBeams[id] = 1;
+      setTimeout(() => spawnBeam(DIRECTOR_ID, id), 180 * i);
+    });
+    primed = true;
+  } else {
+    liveIds.forEach(id => {
+      if (seenBeams[id]) return;
+      seenBeams[id] = 1;
+      spawnBeam(DIRECTOR_ID, id);
+    });
+    Object.keys(seenBeams).forEach(id => {
+      if (!liveIds.includes(id)) delete seenBeams[id];
+    });
+  }
+
+  const ticker = choreTicker(snap);
+  movesEl.innerHTML = ticker.length ? ticker.map(m => {
+    const t = m.ts ? new Date(m.ts * 1000).toISOString().slice(11, 19) : '';
+    return '<div class="move"><div class="t">' + t + (m.live ? ' · live' : '') + '</div><div>' +
+      esc(m.stage || '') + '</div><div class="path">' +
+      esc(m.path || m.name || '') + (m.sub ? ' · ' + esc(m.sub) : '') + '</div></div>';
+  }).join('') : '<div class="empty-hint">awaiting bosh events</div>';
+
+  lastSnap._cells = list;
+}
+
+function tickAge() {
+  if (!lastFetch) return;
+  ageEl.textContent = 'T+' + Math.round((Date.now() - lastFetch) / 1000) + 's';
+}
+setInterval(tickAge, 1000);
+
+function resize() {
+  const w = stage.clientWidth, h = Math.max(stage.clientHeight, 1);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  bloom.setSize(w, h);
+}
+window.addEventListener('resize', resize);
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  const t = clock.elapsedTime;
+  if (intro > 0) {
+    intro = Math.max(0, intro - dt * 0.35);
+    camera.position.lerp(new THREE.Vector3(16, 14, 28), 0.04);
+  }
+  core.rotation.y += dt * 0.35;
+  icoWire.rotation.y -= dt * 0.22;
+  halo.rotation.z += dt * 0.8;
+  keyLight.intensity = 24 + Math.sin(t * 1.4) * 6;
+  const pos = dust.geometry.attributes.position.array;
+  for (let i = 0; i < DUST; i++) {
+    pos[i * 3 + 1] += dt * 0.35;
+    if (pos[i * 3 + 1] > 28) pos[i * 3 + 1] = 0;
+  }
+  dust.geometry.attributes.position.needsUpdate = true;
+  towers.forEach(tw => {
+    if (tw.startRing.material.opacity > 0) tw.startRing.rotation.z += dt * 2.2;
+    if (tw.evacFlame.material.opacity > 0) {
+      const arr = tw.evacFlame.geometry.attributes.position.array;
+      for (let i = 0; i < arr.length; i += 3) {
+        arr[i + 1] += dt * 2.4;
+        if (arr[i + 1] > 6) arr[i + 1] = 0;
+      }
+      tw.evacFlame.geometry.attributes.position.needsUpdate = true;
+    }
+  });
+  for (let i = beams.length - 1; i >= 0; i--) {
+    const b = beams[i];
+    b.t = Math.min(1, b.t + dt * 0.55);
+    b.spark.position.copy(b.curve.getPoint(b.t));
+    const age = (performance.now() - b.born) / 1000;
+    if (age > 1.2) b.mat.color.setHex(PHOS);
+    b.mat.opacity = age > 6 ? Math.max(0, 1 - (age - 6) / 2.4) : 0.95;
+    b.spark.material.opacity = b.mat.opacity;
+    if (age > 8.5) {
+      scene.remove(b.tube, b.spark);
+      b.tube.geometry.dispose();
+      beams.splice(i, 1);
+    }
+  }
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(pickables, false);
+  hoverId = null;
+  if (hits.length) {
+    towers.forEach(tw => { if (tw.shell === hits[0].object) hoverId = tw.id; });
+  }
+  renderHud(lastSnap && lastSnap._cells);
+  controls.update();
+  composer.render();
+}
+
+function fetchSnapshot() {
+  fetch('/api/snapshot').then(r => r.json()).then(applySnapshot).catch(() => {});
+}
+let usingSSE = false, pollHandle = null;
+function startPollingFallback() {
+  if (pollHandle) return;
+  fetchSnapshot();
+  pollHandle = setInterval(fetchSnapshot, 2000);
+}
+if (window.EventSource) {
+  try {
+    const es = new EventSource('/api/stream');
+    es.addEventListener('snapshot', ev => { usingSSE = true; applySnapshot(JSON.parse(ev.data)); });
+    es.onerror = () => { usingSSE = false; es.close(); startPollingFallback(); };
+  } catch (e) { startPollingFallback(); }
+} else startPollingFallback();
+setTimeout(() => { if (!usingSSE) startPollingFallback(); }, 4000);
+
+resize();
+animate();
+</script>
+</body>
+</html>
